@@ -95,10 +95,36 @@ object LyricsRepository {
     /** Lyrics saved with a download, so they show offline. */
     private fun offlineFile(videoId: String): File? = Downloads.lyricsFileFor(videoId)
 
-    private fun readOffline(videoId: String, durationMs: Long): Lyrics? =
+    /**
+     * A download's own copy. [picked] is the source it was picked from by hand, null when it was
+     * chosen automatically; [unsettled] when a source was down then, and may have had better.
+     */
+    private class Saved(val lyrics: Lyrics, val picked: String?, val unsettled: Boolean)
+
+    private fun readOffline(videoId: String, durationMs: Long): Saved? =
         offlineFile(videoId)?.takeIf { it.exists() }?.let { f ->
-            runCatching { json.decodeFromString(Lyrics.serializer(), f.readText()) }.getOrNull()
-        }?.let { LyricsQuality.tidy(it, durationMs) }
+            runCatching {
+                val kept = json.parseToJsonElement(f.readText()) as JsonObject
+                Saved(
+                    LyricsQuality.tidy(json.decodeFromJsonElement(Lyrics.serializer(), kept), durationMs),
+                    picked = (kept[PICKED] as? JsonPrimitive)?.contentOrNull,
+                    unsettled = (kept[UNSETTLED] as? JsonPrimitive)?.booleanOrNull == true,
+                )
+            }.getOrNull()
+        }
+
+    /** The lyrics with how they came to be chosen beside them: fields a version that doesn't know them passes over. */
+    private suspend fun writeOffline(f: File, lyrics: Lyrics, picked: LyricsSource?, settled: Boolean) = withContext(Dispatchers.IO) {
+        runCatching {
+            val kept = LinkedHashMap<String, JsonElement>(json.encodeToJsonElement(Lyrics.serializer(), lyrics) as JsonObject)
+            if (picked != null) kept[PICKED] = JsonPrimitive(picked.name)
+            if (!settled) kept[UNSETTLED] = JsonPrimitive(true)
+            f.writeText(JsonObject(kept).toString())
+        }
+    }
+
+    private const val PICKED = "pickedSource"
+    private const val UNSETTLED = "unsettled"
 
     /** The downloaded song's lyrics as plain text, for embedding in an exported copy. */
     fun offlineText(videoId: String): String? {
@@ -116,8 +142,10 @@ object LyricsRepository {
         val f = offlineFile(videoId) ?: return
         // The offline file is this song's copy: leave it out of the launch cache and disk cache,
         // or a whole playlist's words stay in memory after the downloads are done.
-        val found = find(videoId, title, artist, durationMs, remember = false).lyrics ?: return
-        withContext(Dispatchers.IO) { runCatching { f.writeText(json.encodeToString(Lyrics.serializer(), found)) } }
+        val found = find(videoId, title, artist, durationMs, remember = false)
+        // There already: kept as it is, and looked at again as the song plays (see [lyricsUpdates]).
+        if (found.offline) return
+        writeOffline(f, found.lyrics ?: return, found.picked, found.settled)
     }
 
     suspend fun lyricsFor(videoId: String, title: String, artist: String, durationMs: Long): Lyrics? =
@@ -154,7 +182,17 @@ object LyricsRepository {
         // Kept from before a line at a time where word sync is wanted: the sources are asked
         // again behind what's shown, for this one song as it plays, in case one has its words
         // timed by now (a source added since, a song a source has learnt). See [recheckDue].
-        if (found.recheck) {
+        if (found.repick) {
+            // Another source picked since the download was made (or none any more): its lyrics take the saved ones' place.
+            val chosen = AppSettings.lyrics.value.chosen[videoId]
+            val again = find(videoId, title, artist, durationMs, videoTimed, fresh = true)
+            val taken = again.lyrics?.takeIf { if (chosen != null) again.picked == chosen else again.settled || rank(it) > rank(found.lyrics) }
+            if (taken != null) {
+                offlineFile(videoId)?.let { writeOffline(it, taken, chosen, again.settled) }
+                emit(taken.credited(videoId))
+            }
+            found = Found(taken ?: found.lyrics, true)
+        } else if (found.recheck) {
             rechecked.add(videoId)
             val again = find(videoId, title, artist, durationMs, videoTimed, fresh = true)
             val better = rank(again.lyrics) > rank(found.lyrics) ||
@@ -167,9 +205,7 @@ object LyricsRepository {
                 val kept = if (better) again.lyrics else found.lyrics
                 if (key != null && kept != null) keep(videoId, key, kept)
                 // A download keeps its own copy.
-                if (found.offline && better && kept != null) withContext(Dispatchers.IO) {
-                    runCatching { offlineFile(videoId)?.writeText(json.encodeToString(Lyrics.serializer(), kept)) }
-                }
+                if (found.offline && kept != null) offlineFile(videoId)?.let { writeOffline(it, kept, found.picked, settled = true) }
             }
             if (better) emit(again.lyrics?.credited(videoId))
             found = Found(if (better) again.lyrics else found.lyrics, true)
@@ -219,10 +255,13 @@ object LyricsRepository {
     /**
      * What a search came to; [settled] when asking again can't do better. [recheck] when
      * it's kept lyrics that may have better since, under [key]. [answers] are what the sources said.
+     * [picked] is the source picked by hand they came from; [repick] when a download's own copy
+     * ([offline]) isn't from the source picked now.
      */
     private class Found(
         val lyrics: Lyrics?, val settled: Boolean, val recheck: Boolean = false, val key: String? = null,
         val offline: Boolean = false, val answers: List<LyricsQuality.Candidate> = emptyList(),
+        val picked: LyricsSource? = null, val repick: Boolean = false,
     )
 
     /**
@@ -237,8 +276,15 @@ object LyricsRepository {
         // Songs saved before the fix carry a card's "Song" or "Video" as their artist: looked up
         // under it, the lyrics found were another song's.
         val artist = credited.takeUnless { it.trim().lowercase() in NOT_AN_ARTIST }.orEmpty()
-        if (!fresh) withContext(Dispatchers.IO) { readOffline(videoId, durationMs) }?.let {
-            return Found(it, true, recheck = (it.lacksSubmitter() && recheckDue(videoId)) || timingDue(videoId, it), offline = true)
+        if (!fresh) withContext(Dispatchers.IO) { readOffline(videoId, durationMs) }?.let { saved ->
+            val wanted = AppSettings.lyrics.value
+            val picked = wanted.chosen[videoId]
+            val short = picked == null && rank(saved.lyrics) < if (wanted.preferWordSynced) WORD_SYNCED else LINE_SYNCED
+            return Found(
+                saved.lyrics, true, offline = true, picked = picked, repick = saved.picked != picked?.name,
+                recheck = (short && saved.unsettled && videoId !in rechecked) ||
+                    ((short || saved.lyrics.lacksSubmitter()) && recheckDue(videoId)) || timingDue(videoId, saved.lyrics),
+            )
         }
         // A podcast episode has no lyrics anywhere, and its title can match a song's: its words are its transcript.
         if (isYouTubeId(videoId) && Podcasts.isEpisode(videoId)) return transcriptOf(videoId, durationMs)
@@ -286,7 +332,7 @@ object LyricsRepository {
         if (chosen != null) {
             answerOf(chosen, videoId, title, artist, durationMs).await().getOrNull()?.let { LyricsQuality.tidy(clocked(chosen, it), durationMs) }?.let { picked ->
                 if (durationMs > 0 && !fresh && remember) keep(videoId, key, picked)
-                return Found(picked, true, key = key)
+                return Found(picked, true, key = key, picked = chosen)
             }
         }
         // Every source is asked at once, as Echo Music does, and the answers
@@ -484,13 +530,16 @@ object LyricsRepository {
     /** Lookups still out, so a second ask waits on the same one rather than starting another. */
     private val running = ConcurrentHashMap<String, Deferred<Result<Lyrics?>>>()
 
+    /** Stands in for the sources in tests. */
+    internal var answers: ((LyricsSource, String) -> Result<Lyrics?>)? = null
+
     private fun answerOf(source: LyricsSource, videoId: String, title: String, artist: String, durationMs: Long): Deferred<Result<Lyrics?>> {
         val k = "${source.name}|$videoId|${durationMs / 1000}|$title|$artist"
         found[k]?.let { return CompletableDeferred(it) }
         running[k]?.takeIf { it.isActive }?.let { return it }
         if (found.size > 400) found.clear()
         return lookups.async {
-            ask(source, videoId, title, artist, durationMs).also { r ->
+            (answers?.invoke(source, videoId) ?: ask(source, videoId, title, artist, durationMs)).also { r ->
                 // Nothing found, or a failure, may be a source that was down: those are asked again.
                 if (r.getOrNull() != null) found[k] = r
                 running.remove(k)
