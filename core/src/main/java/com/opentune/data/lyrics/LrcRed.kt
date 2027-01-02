@@ -31,6 +31,8 @@ internal object LrcRed {
     private const val BINI = "https://lyrics-api.binimum.org/"
     private const val USER_AGENT = "NepTune (+https://github.com/justshivv/Opentune)"
     private const val IDENTIFY_MS = 2_500L
+    /** A video can run a few seconds past its recording; further than this, [LyricsQuality] takes its words for another cut's. */
+    private const val BINI_WITHIN_S = 8.0
     private val ISRC = Regex("^[A-Z]{2}[A-Z0-9]{3}\\d{7}$")
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -64,7 +66,18 @@ internal object LrcRed {
             .build().toString()
         val body = get(url) ?: return null
         val results = (runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject)?.get("results") as? JsonArray ?: return null
-        return (results.firstOrNull() as? JsonObject)?.get("isrc")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        // A search by name: its first answer can be another recording, such as a piece of a DJ mix.
+        return best(recordings(results), title, artist, durationMs, BINI_WITHIN_S)?.isrc
+    }
+
+    internal fun recordings(results: JsonArray): List<Hit> = results.mapNotNull { r ->
+        val o = r as? JsonObject ?: return@mapNotNull null
+        Hit(
+            isrc = o["isrc"]?.jsonPrimitive?.contentOrNull,
+            title = o["track_name"]?.jsonPrimitive?.contentOrNull,
+            artist = o["artist_name"]?.jsonPrimitive?.contentOrNull,
+            durationS = o["duration"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0 },
+        )
     }
 
     /** The ISRC of Deezer's copy of this recording, by the same rules as lrc.red's own search. */
@@ -104,7 +117,7 @@ internal object LrcRed {
     }
 
     private val VERSION_WORDS = setOf(
-        "live", "remix", "remixed", "mix", "acoustic", "unplugged", "instrumental", "karaoke", "cappella", "acapella",
+        "live", "remix", "remixed", "mix", "mixed", "acoustic", "unplugged", "instrumental", "karaoke", "cappella", "acapella",
         "demo", "edit", "version", "cover", "sped", "slowed", "reverb", "nightcore", "lofi", "orchestral", "extended",
     )
     private val BRACKETED = Regex("""[(\[][^)\]]*[)\]]""")
@@ -125,7 +138,7 @@ internal object LrcRed {
     private fun artistsOf(artist: String) = artist.split(ARTIST_SEPARATORS).map(::normalized).filter { it.isNotEmpty() }.toSet()
 
     /** The hit that is this recording, or null: every test a requirement, the closest length wins. */
-    internal fun best(hits: List<Hit>, title: String, artist: String, durationMs: Long): Hit? {
+    internal fun best(hits: List<Hit>, title: String, artist: String, durationMs: Long, withinS: Double = 3.0): Hit? {
         val wantedTitle = coreOf(title)
         val wantedVersion = versionOf(title)
         val wantedArtists = artistsOf(artist)
@@ -137,7 +150,7 @@ internal object LrcRed {
                 coreOf(t) == wantedTitle &&
                 versionOf(t) == wantedVersion &&
                 (wantedArtists.isEmpty() || artistsOf(h.artist.orEmpty()).any { it in wantedArtists }) &&
-                distance(h) <= 3.0
+                distance(h) <= withinS
         }.minByOrNull(::distance)
     }
 }
