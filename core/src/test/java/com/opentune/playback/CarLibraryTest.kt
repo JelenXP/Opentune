@@ -314,12 +314,15 @@ class CarLibraryTest {
             var queued = emptyList<MediaItem>()
             var playing = false
             var shuffle = true
+            var repeat = Player.REPEAT_MODE_ALL
             val player = java.lang.reflect.Proxy.newProxyInstance(
                 Player::class.java.classLoader, arrayOf(Player::class.java),
             ) { _, method, args ->
                 when (method.name) {
                     "getShuffleModeEnabled" -> shuffle
                     "setShuffleModeEnabled" -> { shuffle = args!![0] as Boolean; null }
+                    "getRepeatMode" -> repeat
+                    "setRepeatMode" -> { repeat = args!![0] as Int; null }
                     "getMediaItemCount" -> 0
                     "setMediaItems" -> { queued = (args!![0] as List<*>).filterIsInstance<MediaItem>(); null }
                     "prepare" -> null
@@ -327,7 +330,11 @@ class CarLibraryTest {
                     else -> error(method.name)
                 }
             } as Player
-            player.startSingleSong(songs.first(), "Test radio")
+            // A song played on its own repeats as it's set to; its radio has to come after it.
+            player.startSingleSong(songs.first(), "Test song")
+            assertEquals(Player.REPEAT_MODE_ALL, repeat)
+            player.startSingleSong(songs.first(), "Test radio", radio = true)
+            assertEquals(Player.REPEAT_MODE_OFF, repeat)
             assertTrue(playing && !shuffle)
             assertEquals(songs.first().videoId, queued.single().mediaId)
             assertEquals("Test radio", phone.source.value)

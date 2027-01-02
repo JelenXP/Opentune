@@ -476,6 +476,13 @@ class PlayerConnection(private val context: Context) {
         controller.startSingleSong(song, source, asVideo)
     }
 
+    /** Plays [song] and then its radio. */
+    fun startRadio(song: Song, source: String) {
+        val controller = controller ?: return
+        if (hidden(song)) return
+        controller.startSingleSong(song, source, radio = true)
+    }
+
     /** Whether [song] isn't to be played, as explicit songs are hidden; says so. A guest plays what the room does. */
     private fun hidden(song: Song): Boolean {
         val hide = hidesExplicit() && song.isExplicit == true
@@ -1459,10 +1466,14 @@ internal object SingleSongPlayback {
     }
 }
 
-/** The song menu and car radio action both seed autoplay and keep hand-queued songs. */
-internal fun Player.startSingleSong(song: Song, source: String?, asVideo: Boolean = false) {
+/**
+ * The song menu and car radio action both seed autoplay and keep hand-queued songs. Asked for
+ * its [radio], the song doesn't repeat: a queue that repeats never gets any, and it stayed empty.
+ */
+internal fun Player.startSingleSong(song: Song, source: String?, asVideo: Boolean = false, radio: Boolean = false) {
     SingleSongPlayback.reset(source, song.videoId.takeIf { asVideo })
     if (shuffleModeEnabled) shuffleModeEnabled = false
+    if (radio && repeatMode != Player.REPEAT_MODE_OFF) repeatMode = Player.REPEAT_MODE_OFF
     val kept = handQueued()
     val seed = song.copy(queueTier = QueueTier.CONTEXT, queueSource = source)
     setMediaItems((listOf(seed) + kept).map { it.toMediaItem() }, 0, 0L)

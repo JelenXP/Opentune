@@ -1890,7 +1890,7 @@ class PlaybackService : MediaLibraryService() {
                             return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                         }
                         val song = current.toSong()
-                        player.startSingleSong(song, com.opentune.i18n.Tr.f("{0} radio", song.title))
+                        player.startSingleSong(song, com.opentune.i18n.Tr.f("{0} radio", song.title), radio = true)
                     }
                 }
                 CarSeekControls.BACK, CarSeekControls.FORWARD -> {

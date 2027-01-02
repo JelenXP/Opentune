@@ -449,7 +449,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
     /** A song on its own; the service follows it with radio. */
-    fun startRadio(song: Song) { if (!toRoom(song) && !remotePick { Connect.playOnRemote(listOf(song), 0) }) player.play(song, com.opentune.i18n.Tr.f("{0} radio", song.title)) }
+    fun startRadio(song: Song) { if (!toRoom(song) && !remotePick { Connect.playOnRemote(listOf(song), 0) }) player.startRadio(song, com.opentune.i18n.Tr.f("{0} radio", song.title)) }
     fun seekTo(positionMs: Long) { if (!Connect.seekTo(positionMs) && !Together.intercept(Together.Control.Seek(positionMs))) player.seekTo(positionMs) }
     fun positionMs(): Long = remote.value?.let { far ->
         // Counted on from its last report, never past the song's end while the next report is on its way.
