@@ -1249,7 +1249,7 @@ private fun QualityMenu(
 }
 
 @Composable
-private fun ControlIcon(
+internal fun ControlIcon(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
@@ -1272,7 +1272,7 @@ private fun ControlIcon(
 }
 
 @Composable
-private fun ControlTap(
+internal fun ControlTap(
     label: String,
     onClick: () -> Unit,
     enabled: Boolean = true,

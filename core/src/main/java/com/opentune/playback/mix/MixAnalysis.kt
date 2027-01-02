@@ -247,8 +247,10 @@ data class Beat(
  * speed, then refined with a comb over the whole stretch: the period and
  * phase whose ticks land on the strongest onsets. The confidence is how much
  * stronger the onsets on the ticks are than the onsets overall.
+ *
+ * With [around], a period in ms the beat is already known to have, only periods close to it are tried.
  */
-fun beatGrid(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs): Beat? {
+fun beatGrid(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs, around: Double? = null): Beat? {
     val a = f.indexOf(fromMs)
     val b = min(f.size, f.indexOf(toMs) + 1)
     val n = b - a
@@ -265,22 +267,24 @@ fun beatGrid(f: Features, fromMs: Long = f.startMs, toMs: Long = f.endMs): Beat?
     var bestLag = -1
     var bestScore = 0.0
     val r = DoubleArray(maxLag + 2)
-    for (lag in minLag..maxLag + 1) {
+    if (around == null) for (lag in minLag..maxLag + 1) {
         var s = 0.0
         for (i in a until b - lag) s += o[i] * o[i + lag]
         r[lag] = s / (n - lag)
     }
-    for (lag in minLag..maxLag) {
+    if (around == null) for (lag in minLag..maxLag) {
         val bpm = 60_000.0 / (lag * f.hopMs)
         val lean = exp(-0.5 * (log2(bpm / LEAN_BPM) / LEAN_OCTAVES).pow(2))
         val score = r[lag] * lean
         if (score > bestScore) { bestScore = score; bestLag = lag }
     }
-    if (bestLag < 0) return null
+    if (bestLag < 0 && around == null) return null
     // Between hops, by the parabola through the peak and its neighbours.
-    val y0 = r[bestLag - 1]; val y1 = r[bestLag]; val y2 = r[bestLag + 1]
-    val curve = y0 - 2 * y1 + y2
-    val lag = bestLag + if (curve < 0) (0.5 * (y0 - y2) / curve).coerceIn(-0.5, 0.5) else 0.0
+    val lag = if (around != null) around / f.hopMs else {
+        val y0 = r[bestLag - 1]; val y1 = r[bestLag]; val y2 = r[bestLag + 1]
+        val curve = y0 - 2 * y1 + y2
+        bestLag + if (curve < 0) (0.5 * (y0 - y2) / curve).coerceIn(-0.5, 0.5) else 0.0
+    }
 
     // 2. Comb: period within 2 % of that, and the phase, by onsets landing on the ticks.
     var best = Triple(lag, 0.0, -1.0)

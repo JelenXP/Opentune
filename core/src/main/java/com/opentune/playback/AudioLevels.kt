@@ -230,6 +230,13 @@ object AudioLevels {
             rate = sampleRate
             buildBins(FFT_MAIN, mainBins)
             buildBins(FFT_BASS, bassBins)
+            lowShare = (1 - exp(-2 * PI * 150.0 / sampleRate)).toFloat()
+            hopCount = 0; hopSum = 0.0; hopLowSum = 0.0
+        }
+        if (hopCount == 0) hopStartUs = startPositionUs.toDouble()
+        else if (abs(startPositionUs - (hopStartUs + hopCount * 1_000_000.0 / sampleRate)) > CONTINUITY_US) {
+            hopStartUs = startPositionUs.toDouble()
+            hopCount = 0; hopSum = 0.0; hopLowSum = 0.0
         }
         if (count == 0) {
             sliceStartUs = startPositionUs.toDouble()
@@ -263,6 +270,7 @@ object AudioLevels {
 
     @PublishedApi
     internal fun add(mono: Float, sampleRate: Int) {
+        if (followingBeat) addToHop(mono, sampleRate)
         sliceBuf[count] = mono
         ring[ringPos] = mono
         ringPos = (ringPos + 1) % FFT_BASS
@@ -440,10 +448,49 @@ object AudioLevels {
         epochs[head] = epoch
     }
 
+    /** How finely [hops] are measured, as the mixes between songs measure theirs. */
+    const val HOP_MS = 10
+    private const val HOPS = 512
+    /** Set while something follows the song's beat; its hops aren't measured otherwise. */
+    @Volatile var followingBeat = false
+    private val hopStarts = LongArray(HOPS)
+    private val hopPower = FloatArray(HOPS)
+    private val hopLow = FloatArray(HOPS)
+    private var hopHead = -1
+    private var hopFill = 0
+    private var hopStartUs = 0.0
+    private var hopCount = 0
+    private var hopSum = 0.0
+    private var hopLowSum = 0.0
+    private var low1 = 0f
+    private var low2 = 0f
+
+    private fun addToHop(x: Float, sampleRate: Int) {
+        val a = lowShare
+        low1 += a * (x - low1)
+        low2 += a * (low1 - low2)
+        hopSum += x * x
+        hopLowSum += low2 * low2
+        val whole = sampleRate * HOP_MS / 1_000
+        if (++hopCount < whole) return
+        pushHop(hopStartUs.toLong(), (hopSum / hopCount).toFloat(), (hopLowSum / hopCount).toFloat())
+        hopStartUs += hopCount * 1_000_000.0 / sampleRate
+        hopCount = 0
+        hopSum = 0.0
+        hopLowSum = 0.0
+    }
+
+    /** What of each sample the low-pass at 150 Hz takes in. */
+    private var lowShare = 0f
+
     /** Forgets what's queued, after a seek or a new song, so old sound isn't shown — and relearns the bands from silence, so a new song's quiet start isn't read against the last song's peaks. */
     @Synchronized
     fun flush() {
         epoch++
+        hopFill = 0
+        hopCount = 0
+        hopSum = 0.0
+        hopLowSum = 0.0
         head = -1
         sum = 0.0
         count = 0
@@ -508,6 +555,38 @@ object AudioLevels {
         return if (best >= 0 && bestDist <= READ_WINDOW_US) {
             Level(levels[best], basses[best], hits[best], dances[best], lows[best], mids[best], highs[best], paces[best], tLows[best], tMids[best], tHighs[best])
         } else null
+    }
+
+    /** The mean power (1 at full scale) of the sound measured from [fromMs] up to [toMs] in the song; null when none was. */
+    @Synchronized
+    fun power(fromMs: Long, toMs: Long): Float? {
+        if (head < 0) return null
+        var sum = 0.0
+        var n = 0
+        for (i in 0 until SLOTS) {
+            if (epochs[i] != epoch || starts[i] < fromMs * 1_000L || starts[i] >= toMs * 1_000L) continue
+            sum += levels[i].toDouble() * levels[i]
+            n++
+        }
+        return if (n == 0) null else (sum / n).toFloat()
+    }
+
+    /** Hands over what's measured of the song from [fromUs] on, in order: when each [HOP_MS] starts, its power, and the power below 150 Hz; what a beat is found from. */
+    @Synchronized
+    fun hops(fromUs: Long, take: (startUs: Long, power: Float, low: Float) -> Unit) {
+        for (back in hopFill - 1 downTo 0) {
+            val i = (hopHead - back + HOPS) % HOPS
+            if (hopStarts[i] >= fromUs) take(hopStarts[i], hopPower[i], hopLow[i])
+        }
+    }
+
+    @Synchronized
+    private fun pushHop(startUs: Long, power: Float, low: Float) {
+        hopHead = (hopHead + 1) % HOPS
+        if (hopFill < HOPS) hopFill++
+        hopStarts[hopHead] = startUs
+        hopPower[hopHead] = power
+        hopLow[hopHead] = low
     }
 
     /** The level at [positionMs], gliding between the slices either side of

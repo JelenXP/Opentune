@@ -153,6 +153,8 @@ fun LyricsView(
     shareOffsetMs: Long = 0,
     /** Told whether a swipe down on the lines is the player's, and where they are (see [LyricsReach]). */
     reach: LyricsReach? = null,
+    /** Opens the lyrics in neon over the whole screen; no button without it. */
+    onNeon: (() -> Unit)? = null,
 ) {
     // The song and its lines as they were when sharing began, so a song
     // change while the sheet is open can't mix one song's words with another's.
@@ -221,6 +223,12 @@ fun LyricsView(
                     LyricActionButton(ImageVector.vectorResource(AppIcons.Translate), "Translate or romanize lyrics", active = lyricsSettings.romanize || lyricsSettings.translateTo.isNotBlank()) {
                         haptics.tick()
                         textSheet = true
+                    }
+                    if (onNeon != null && synced && remember(found) { com.opentune.ui.player.neon.neonSuits(found) }) {
+                        LyricActionButton(ImageVector.vectorResource(AppIcons.Flare), "Neon lyrics") {
+                            haptics.tick()
+                            onNeon()
+                        }
                     }
                     if (shareSong != null) {
                         // Lines with words in them (synced lyrics carry empty ones for the gaps), with
@@ -1435,7 +1443,7 @@ private const val RESUME_FOLLOW_MS = 3_000L
 /** Where the active line sits, down from the top: high, with only a sliver of the line before it showing. */
 private const val LINE_ANCHOR = 0.085f
 /** How far ahead of its timestamp a line lights up. */
-private const val LINE_LEAD_MS = 150L
+internal const val LINE_LEAD_MS = 150L
 
 /** The lyrics style at the size and alignment chosen in Settings. */
 @Composable

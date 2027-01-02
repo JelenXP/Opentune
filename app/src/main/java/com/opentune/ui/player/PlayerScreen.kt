@@ -489,6 +489,18 @@ fun PlayerLayout(
     val autoOffsetMs =
         ((state.lyrics as? LyricsState.Found)?.lyrics as? com.opentune.data.lyrics.Lyrics.Synced)?.autoOffsetMs
             ?: 0L
+    // The lyrics in neon over the whole screen, opened from the lyrics page.
+    var neonOpen by rememberSaveable { mutableStateOf(false) }
+    // The player behind them stands as if paused, by a clock that only steps now and then: nobody
+    // sees it, and all of it that moves with the song would ask for a new picture on every frame.
+    val liveState = state
+    val state = if (neonOpen) liveState.copy(isPlaying = false, isSounding = false, isBuffering = false) else liveState
+    val livePosition = position
+    val position: () -> Long = remember(livePosition) {
+        val stepped = androidx.compose.runtime.derivedStateOf { livePosition() / HIDDEN_LYRICS_STEP_MS * HIDDEN_LYRICS_STEP_MS }
+        val shown: () -> Long = { if (neonOpen) stepped.value else livePosition() }
+        shown
+    }
     val offsetMs = com.opentune.data.lyrics.lyricsOffset(
         lyricsSettings.offsets[current.videoId],
         (state.lyrics as? LyricsState.Found)?.lyrics
@@ -703,6 +715,8 @@ fun PlayerLayout(
     // A plain holder, not state: it changes on every frame of the box's easing, and nothing
     // has to be composed again for that; the flight reads it as it sets off.
     val videoBoxAt = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
+    val openNeon: (() -> Unit)? = if (docked) null else ({ neonOpen = true })
+    LaunchedEffect(docked) { if (docked) neonOpen = false }
     // The music video on the whole screen: opened by its button, or by turning the phone on
     // its side while the video shows. Opened by turning, it closes when the phone is turned
     // upright again; closed sideways, the landscape player shows the video until the next turn.
@@ -711,7 +725,7 @@ fun PlayerLayout(
     val videoFull = videoFullName?.let(FullScreenEntry::valueOf)?.takeIf { fullScreenOffered }
     LaunchedEffect(fullScreenOffered) { if (!fullScreenOffered) videoFullName = null }
     LaunchedEffect(landscape) {
-        if (landscape && fullScreenOffered && videoFullName == null) videoFullName = FullScreenEntry.ROTATION.name
+        if (landscape && fullScreenOffered && videoFullName == null && !neonOpen) videoFullName = FullScreenEntry.ROTATION.name
         if (!landscape && videoFullName == FullScreenEntry.ROTATION.name) videoFullName = null
     }
     val openFullScreen: (() -> Unit)? = if (fullScreenOffered) ({ videoFullName = FullScreenEntry.BUTTON.name }) else null
@@ -1231,6 +1245,11 @@ fun PlayerLayout(
             Box(
                 Modifier
                     .fillMaxSize()
+                    // Wholly behind the neon lyrics it isn't placed, so nothing in it that moves asks for a picture.
+                    .layout { inside, limits ->
+                        val it = inside.measure(limits)
+                        layout(it.width, it.height) { if (!neonOpen) it.place(0, 0) }
+                    }
                     .graphicsLayer {
                         // Dragging down turns the player into a card over the app,
                         // the way iOS sheets do: it shrinks from the top edge and
@@ -1246,7 +1265,7 @@ fun PlayerLayout(
                         shape = RoundedCornerShape(40.dp * p)
                         clip = p > 0f
                     }
-                    .playerSwipe(swipe, enabled = !docked)
+                    .playerSwipe(swipe, enabled = !docked && !neonOpen)
                     .onGloballyPositioned { playerCoords = it },
             ) {
                 // The backdrop is the layer the player's Liquid Glass bends.
@@ -1255,7 +1274,7 @@ fun PlayerLayout(
                         theme.playerBackground,
                         current.thumbnailUrl,
                         Modifier.fillMaxSize(),
-                        animate = !state.ui.reduceAnimation && !state.ui.stillBackdrops,
+                        animate = !state.ui.reduceAnimation && !state.ui.stillBackdrops && !neonOpen,
                         // While it flies the cover is drawn by the flight, not here as well.
                         // The music video sits in its own box in the cover's place, over the plain backdrop.
                         fullCover = fullStyle,
@@ -1303,7 +1322,7 @@ fun PlayerLayout(
                             scheme.primaryContainer
                         ),
                         playing = state.isPlaying,
-                        animate = !state.ui.reduceAnimation && !state.ui.stillBackdrops,
+                        animate = !state.ui.reduceAnimation && !state.ui.stillBackdrops && !neonOpen,
                         modifier = Modifier.fillMaxSize(),
                         field = true,
                     )
@@ -1354,6 +1373,8 @@ fun PlayerLayout(
                                         onSyncLine = syncLine,
                                         playing = lyricsPlaying,
                                         seeks = lyricsSeeks,
+                                        parked = { neonOpen },
+                                        onNeon = openNeon,
                                     )
                                 }
 
@@ -1569,7 +1590,9 @@ fun PlayerLayout(
                                         onSyncLine = syncLine,
                                         playing = lyricsPlaying,
                                         seeks = lyricsSeeks,
+                                        parked = { neonOpen },
                                         controlsVisible = !controlsHidden,
+                                        onNeon = openNeon,
                                     )
                                 } else if (p == Pane.COVER) {
                                     // The cover's gestures, whatever the design: pointed out the first time the
@@ -1928,7 +1951,7 @@ fun PlayerLayout(
                                                     // Under the queue they are as far out of sight.
                                                     val underQueue by remember { androidx.compose.runtime.derivedStateOf { toQueue.value == 1f } }
                                                     val parkedNow by androidx.compose.runtime.rememberUpdatedState(
-                                                        hidden || (list == Pane.QUEUE && underQueue)
+                                                        hidden || neonOpen || (list == Pane.QUEUE && underQueue)
                                                     )
                                                     val lyricsClock = remember(lyricsPosition) {
                                                         { if (parkedNow) lyricsPosition() / HIDDEN_LYRICS_STEP_MS * HIDDEN_LYRICS_STEP_MS else lyricsPosition() }
@@ -1958,6 +1981,7 @@ fun PlayerLayout(
                                                         playing = lyricsPlaying,
                                                         seeks = lyricsSeeks,
                                                         controlsVisible = !controlsHidden,
+                                                        onNeon = openNeon,
                                                     )
                                                 } else {
                                                     Text(
@@ -2655,6 +2679,13 @@ fun PlayerLayout(
                     onComments = { showComments = it },
                     entry = videoFull,
                     onExit = { videoFullName = null; showComments = false },
+                )
+            }
+
+            if (neonOpen) {
+                com.opentune.ui.player.neon.NeonLyrics(
+                    liveState, livePosition, buffered, offsetMs, { liveState.isPlaying || liveState.isBuffering }, lyricsSeeks, actions,
+                    onExit = { neonOpen = false },
                 )
             }
 

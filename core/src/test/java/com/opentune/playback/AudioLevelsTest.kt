@@ -93,6 +93,35 @@ class AudioLevelsTest {
         assertNull(AudioLevels.at(System.nanoTime()))
     }
 
+    @Test fun powerIsTheMeanOfAStretch() {
+        tone(10_000, 440.0, 0.5f, 1.0)
+        assertEquals(0.125f, AudioLevels.power(10_200, 10_700)!!, 0.01f)
+        assertEquals(null, AudioLevels.power(12_000, 12_500))
+        AudioLevels.flush()
+        assertEquals(null, AudioLevels.power(10_200, 10_700))
+    }
+
+    @Test fun hopsAreMeasuredOnlyForABeat() {
+        tone(0, 60.0, 0.5f, 0.5)
+        var n = 0
+        AudioLevels.hops(0) { _, _, _ -> n++ }
+        assertEquals(0, n)
+        AudioLevels.followingBeat = true
+        try {
+            AudioLevels.flush()
+            tone(10_000, 60.0, 0.5f, 0.5)
+            tone(10_500, 2_000.0, 0.5f, 0.5)
+            val got = mutableListOf<Triple<Long, Float, Float>>()
+            AudioLevels.hops(0) { us, p, l -> got += Triple(us, p, l) }
+            assertEquals(10_000_000.0, got.first().first.toDouble(), 1_000.0)
+            for ((a, b) in got.zipWithNext()) assertEquals(10_000.0, (b.first - a.first).toDouble(), 200.0)
+            val bass = got.first { it.first > 10_300_000 }
+            val high = got.last()
+            assertEquals(0.125f, bass.second, 0.05f)
+            assertTrue("${bass.third} ${high.third}", bass.third > high.third * 50)
+        } finally { AudioLevels.followingBeat = false; AudioLevels.flush() }
+    }
+
     @Test fun aSeekForgetsWhatWasQueued() {
         tone(0L, 60.0, 0.8f, 1.0)
         AudioLevels.flush()
