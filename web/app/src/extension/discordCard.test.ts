@@ -42,7 +42,8 @@ const song = (n: string) => ({ videoId: n, title: n, artist: 'x', album: null, a
 
 async function card() {
   vi.resetModules();
-  return (await import('../../../extension/lib/discord')) as unknown as {
+  // By its address, so the web player's type check doesn't take the extension in, whose browser types it hasn't got.
+  return (await import(/* @vite-ignore */ new URL('../../../extension/lib/discord.ts', import.meta.url).href)) as {
     setPresence: (track: object | null, options: never, tab?: number) => Promise<void>;
     pageClosed: (tab: number | undefined) => void;
   };
